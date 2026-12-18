@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Azure Multi-Tier Pentest Lab</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header>
+    <h1>Azure Multi-Tier Cybersecurity Pentest Lab</h1>
+    <p class="subtitle">Three-Tier Architecture: Frontend (Nginx) &rarr; Backend (FastAPI / Auth) &rarr; Private PostgreSQL &amp; Storage</p>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2>Environment Status</h2>
+      <div id="health-status">Checking backend health...</div>
+      <button id="refresh-health" type="button">Refresh Health</button>
+    </section>
+
+    <section class="card">
+      <h2>Authentication Test</h2>
+      <form id="login-form">
+        <label for="username">Username</label>
+        <input id="username" name="username" type="text" placeholder="alice" required>
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" placeholder="Password" required>
+        <button type="submit">Authenticate</button>
+      </form>
+      <pre id="login-result"></pre>
+    </section>
+
+    <section class="card">
+      <h2>URL Fetcher (SSRF Exercise)</h2>
+      <form id="fetch-form">
+        <label for="fetch-url">Target URL</label>
+        <input id="fetch-url" name="url" type="url" placeholder="https://example.com" required>
+        <button type="submit">Fetch URL</button>
+      </form>
+      <pre id="fetch-result"></pre>
+    </section>
+
+    <section class="card" id="weak-apps-section" style="display:none;">
+      <h2>Intentionally Vulnerable Applications (Weak Profile Only)</h2>
+      <ul>
+        <li><a id="juice-link" href="#" target="_blank" rel="noopener">OWASP Juice Shop (Port 8443)</a></li>
+        <li><a id="dvwa-link" href="#" target="_blank" rel="noopener">DVWA (Port 8444)</a></li>
+      </ul>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

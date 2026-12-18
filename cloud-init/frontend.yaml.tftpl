@@ -1,0 +1,103 @@
+#cloud-config
+package_update: true
+package_upgrade: false
+
+packages:
+  - ca-certificates
+  - curl
+  - git
+  - gnupg
+  - ufw
+  - iptables-persistent
+
+write_files:
+  - path: /etc/pentest-lab/.env
+    permissions: "0600"
+    owner: root:root
+    content: |
+      VULN_PROFILE=${vuln_profile}
+      BACKEND_PRIVATE_IP=${backend_private_ip}
+      FRONTEND_PRIVATE_IP=${frontend_private_ip}
+      FASTAPI_PORT=${fastapi_port}
+      AUTH_SERVICE_PORT=${auth_service_port}
+      JUICE_SHOP_PORT=${juice_shop_port}
+      DVWA_PORT=${dvwa_port}
+
+  - path: /opt/pentest-lab-bootstrap.sh
+    permissions: "0750"
+    owner: root:root
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      PROFILE="${vuln_profile}"
+      TESTER_IPS_CSV="${tester_ips_csv}"
+
+      if ! command -v docker >/dev/null 2>&1; then
+        install -m 0755 -d /etc/apt/keyrings
+        curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+        chmod a+r /etc/apt/keyrings/docker.gpg
+        echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$${VERSION_CODENAME}") stable" > /etc/apt/sources.list.d/docker.list
+        apt-get update -y
+        apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+      fi
+
+      systemctl enable --now docker
+      usermod -aG docker ${admin_username} || true
+
+      if [ "$${PROFILE}" = "weak" ]; then
+        sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
+        sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
+      else
+        sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+        sed -i 's/^#*PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config
+      fi
+      systemctl restart ssh || systemctl restart sshd || true
+
+      ufw --force reset
+      ufw default deny incoming
+      ufw default allow outgoing
+      IFS=',' read -ra TESTERS <<< "$${TESTER_IPS_CSV}"
+      for ip in "$${TESTERS[@]}"; do
+        ufw allow from "$${ip}" to any port 22 proto tcp
+        ufw allow from "$${ip}" to any port 80 proto tcp
+        ufw allow from "$${ip}" to any port 443 proto tcp
+        if [ "$${PROFILE}" = "weak" ]; then
+          ufw allow from "$${ip}" to any port ${juice_shop_port} proto tcp
+          ufw allow from "$${ip}" to any port ${dvwa_port} proto tcp
+        fi
+      done
+      ufw --force enable
+
+      iptables -F DOCKER-USER || true
+      iptables -A DOCKER-USER -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+      for ip in "$${TESTERS[@]}"; do
+        iptables -A DOCKER-USER -s "$${ip}" -p tcp --dport 80 -j RETURN
+        iptables -A DOCKER-USER -s "$${ip}" -p tcp --dport 443 -j RETURN
+        if [ "$${PROFILE}" = "weak" ]; then
+          iptables -A DOCKER-USER -s "$${ip}" -p tcp --dport ${juice_shop_port} -j RETURN
+          iptables -A DOCKER-USER -s "$${ip}" -p tcp --dport ${dvwa_port} -j RETURN
+        fi
+      done
+      iptables -A DOCKER-USER -i docker0 -j RETURN
+      iptables -A DOCKER-USER -i br-+ -j RETURN
+      iptables -A DOCKER-USER -p tcp --dport 80 -j DROP
+      iptables -A DOCKER-USER -p tcp --dport 443 -j DROP
+      iptables -A DOCKER-USER -p tcp --dport ${juice_shop_port} -j DROP
+      iptables -A DOCKER-USER -p tcp --dport ${dvwa_port} -j DROP
+      iptables -A DOCKER-USER -j RETURN
+      netfilter-persistent save || true
+
+      mkdir -p /opt/pentest-lab
+      if [ ! -d /opt/pentest-lab/.git ]; then
+        git clone "${app_repo_url}" /opt/pentest-lab
+      fi
+      cd /opt/pentest-lab
+      git fetch --all --tags
+      git checkout "${app_repo_ref}"
+
+      COMPOSE_FILE="application/docker-compose.$${PROFILE}.yml"
+      docker compose --env-file /etc/pentest-lab/.env -f "$${COMPOSE_FILE}" --profile frontend up -d --remove-orphans
+
+runcmd:
+  - /opt/pentest-lab-bootstrap.sh

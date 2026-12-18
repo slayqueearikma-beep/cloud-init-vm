@@ -1,0 +1,168 @@
+#cloud-config
+package_update: true
+package_upgrade: false
+
+packages:
+  - ca-certificates
+  - curl
+  - git
+  - gnupg
+  - ufw
+  - iptables-persistent
+  - postgresql-client
+  - python3
+
+write_files:
+  - path: /etc/pentest-lab/.env
+    permissions: "0600"
+    owner: root:root
+    content: |
+      VULN_PROFILE=${vuln_profile}
+      FASTAPI_PORT=${fastapi_port}
+      AUTH_SERVICE_PORT=${auth_service_port}
+      BACKEND_PRIVATE_IP=${backend_private_ip}
+      FRONTEND_PRIVATE_IP=${frontend_private_ip}
+      POSTGRES_HOST=${postgres_fqdn}
+      POSTGRES_PORT=5432
+      POSTGRES_DB=${postgres_db_name}
+      POSTGRES_USER=lab_app_user
+      POSTGRES_PASSWORD=${postgres_app_pw}
+      STORAGE_ACCOUNT_NAME=${storage_account_name}
+      STORAGE_CONTAINER=${storage_container}
+      AZURE_CLIENT_ID=${azure_client_id}
+      JWT_SECRET=${jwt_secret}
+
+  - path: /opt/pentest-lab-db-init.b64
+    permissions: "0600"
+    owner: root:root
+    content: |
+      ${db_init_script_b64}
+
+  - path: /etc/systemd/system/pentest-db-init.service
+    permissions: "0644"
+    owner: root:root
+    content: |
+      [Unit]
+      Description=Idempotent PostgreSQL Role and Seed Initialization
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      ExecStart=/opt/pentest-lab/scripts/database-init.sh
+      RemainAfterExit=yes
+      TimeoutStartSec=180
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /opt/pentest-lab-bootstrap.sh
+    permissions: "0750"
+    owner: root:root
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      PROFILE="${vuln_profile}"
+      TESTER_IPS_CSV="${tester_ips_csv}"
+
+      if ! command -v docker >/dev/null 2>&1; then
+        install -m 0755 -d /etc/apt/keyrings
+        curl -fsSL https://download.docker.com/linux/ubuntu/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+        chmod a+r /etc/apt/keyrings/docker.gpg
+        echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$${VERSION_CODENAME}") stable" > /etc/apt/sources.list.d/docker.list
+        apt-get update -y
+        apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+      fi
+
+      mkdir -p /etc/docker
+      if [ "$${PROFILE}" = "weak" ]; then
+        cat <<'JSON' > /etc/docker/daemon.json
+      {
+        "hosts": ["unix:///var/run/docker.sock", "tcp://0.0.0.0:${docker_tcp_port}"]
+      }
+      JSON
+        mkdir -p /etc/systemd/system/docker.service.d
+        cat <<'DROPIN' > /etc/systemd/system/docker.service.d/override.conf
+      [Service]
+      ExecStart=
+      ExecStart=/usr/bin/dockerd
+      DROPIN
+      else
+        rm -f /etc/docker/daemon.json /etc/systemd/system/docker.service.d/override.conf
+      fi
+      systemctl daemon-reload
+      systemctl enable --now docker
+      systemctl restart docker
+      usermod -aG docker ${admin_username} || true
+
+      if [ "$${PROFILE}" = "weak" ]; then
+        sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
+        sed -i 's/^#*PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
+      else
+        sed -i 's/^#*PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+        sed -i 's/^#*PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config
+      fi
+      systemctl restart ssh || systemctl restart sshd || true
+
+      ufw --force reset
+      ufw default deny incoming
+      ufw default allow outgoing
+      ufw allow from ${frontend_subnet_cidr} to any port ${fastapi_port} proto tcp
+      if [ "$${PROFILE}" = "weak" ]; then
+        ufw allow from ${frontend_subnet_cidr} to any port ${auth_service_port} proto tcp
+      fi
+      IFS=',' read -ra TESTERS <<< "$${TESTER_IPS_CSV}"
+      for ip in "$${TESTERS[@]}"; do
+        ufw allow from "$${ip}" to any port 22 proto tcp
+        if [ "$${PROFILE}" = "weak" ]; then
+          ufw allow from "$${ip}" to any port ${fastapi_port} proto tcp
+          ufw allow from "$${ip}" to any port ${auth_service_port} proto tcp
+          ufw allow from "$${ip}" to any port ${docker_tcp_port} proto tcp
+        fi
+      done
+      ufw --force enable
+
+      iptables -F DOCKER-USER || true
+      iptables -A DOCKER-USER -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+      if [ "$${PROFILE}" = "hardened" ]; then
+        iptables -A DOCKER-USER -d 169.254.169.254 -j DROP
+      fi
+      iptables -A DOCKER-USER -s ${frontend_subnet_cidr} -p tcp --dport ${fastapi_port} -j RETURN
+      if [ "$${PROFILE}" = "weak" ]; then
+        iptables -A DOCKER-USER -s ${frontend_subnet_cidr} -p tcp --dport ${auth_service_port} -j RETURN
+        for ip in "$${TESTERS[@]}"; do
+          iptables -A DOCKER-USER -s "$${ip}" -p tcp --dport ${fastapi_port} -j RETURN
+          iptables -A DOCKER-USER -s "$${ip}" -p tcp --dport ${auth_service_port} -j RETURN
+          iptables -A DOCKER-USER -s "$${ip}" -p tcp --dport ${docker_tcp_port} -j RETURN
+        done
+      fi
+      iptables -A DOCKER-USER -i docker0 -j RETURN
+      iptables -A DOCKER-USER -i br-+ -j RETURN
+      iptables -A DOCKER-USER -p tcp --dport ${fastapi_port} -j DROP
+      iptables -A DOCKER-USER -p tcp --dport ${auth_service_port} -j DROP
+      iptables -A DOCKER-USER -p tcp --dport ${docker_tcp_port} -j DROP
+      iptables -A DOCKER-USER -j RETURN
+      netfilter-persistent save || true
+
+      mkdir -p /opt/pentest-lab/scripts
+      if [ ! -d /opt/pentest-lab/.git ]; then
+        git clone "${app_repo_url}" /opt/pentest-lab
+      fi
+      cd /opt/pentest-lab
+      git fetch --all --tags
+      git checkout "${app_repo_ref}"
+
+      mkdir -p /opt/pentest-lab/scripts
+      base64 -d /opt/pentest-lab-db-init.b64 > /opt/pentest-lab/scripts/database-init.sh
+      chmod 0700 /opt/pentest-lab/scripts/database-init.sh
+      rm -f /opt/pentest-lab-db-init.b64
+
+      systemctl enable pentest-db-init.service
+      systemctl start pentest-db-init.service
+
+      COMPOSE_FILE="application/docker-compose.$${PROFILE}.yml"
+      docker compose --env-file /etc/pentest-lab/.env -f "$${COMPOSE_FILE}" --profile backend up -d --build --remove-orphans
+
+runcmd:
+  - /opt/pentest-lab-bootstrap.sh

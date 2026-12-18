@@ -1,0 +1,97 @@
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    profiles: ["frontend"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /etc/nginx/conf.d
+    ports:
+      - "80:80"
+    environment:
+      BACKEND_PRIVATE_IP: "${BACKEND_PRIVATE_IP:-10.10.2.10}"
+      FASTAPI_PORT: "${FASTAPI_PORT:-8000}"
+    volumes:
+      - ./frontend/index.html:/usr/share/nginx/html/index.html:ro
+      - ./frontend/styles.css:/usr/share/nginx/html/styles.css:ro
+      - ./frontend/app.js:/usr/share/nginx/html/app.js:ro
+      - ./frontend/nginx.hardened.conf:/etc/nginx/templates/default.conf.template:ro
+    networks:
+      - frontend-net
+
+  fastapi:
+    build:
+      context: ./backend
+    profiles: ["backend"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    ports:
+      - "${BACKEND_PRIVATE_IP:-127.0.0.1}:${FASTAPI_PORT:-8000}:8000"
+    environment:
+      VULN_PROFILE: "hardened"
+      FASTAPI_PORT: "${FASTAPI_PORT:-8000}"
+      AUTH_SERVICE_PORT: "${AUTH_SERVICE_PORT:-8001}"
+      AUTH_SERVICE_URL: "http://auth:8001"
+      POSTGRES_HOST: "${POSTGRES_HOST:-localhost}"
+      POSTGRES_PORT: "${POSTGRES_PORT:-5432}"
+      POSTGRES_DB: "${POSTGRES_DB:-pentestapp}"
+      POSTGRES_USER: "${POSTGRES_USER:-lab_app_user}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-}"
+      POSTGRES_SSLMODE: "require"
+      STORAGE_ACCOUNT_NAME: "${STORAGE_ACCOUNT_NAME:-}"
+      STORAGE_CONTAINER: "${STORAGE_CONTAINER:-lab-secrets}"
+      AZURE_CLIENT_ID: "${AZURE_CLIENT_ID:-}"
+    networks:
+      - backend-net
+    depends_on:
+      - auth
+
+  auth:
+    build:
+      context: ./auth
+    profiles: ["backend"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    expose:
+      - "8001"
+    environment:
+      VULN_PROFILE: "hardened"
+      AUTH_SERVICE_PORT: "${AUTH_SERVICE_PORT:-8001}"
+      POSTGRES_HOST: "${POSTGRES_HOST:-localhost}"
+      POSTGRES_PORT: "${POSTGRES_PORT:-5432}"
+      POSTGRES_DB: "${POSTGRES_DB:-pentestapp}"
+      POSTGRES_USER: "${POSTGRES_USER:-lab_app_user}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-}"
+      POSTGRES_SSLMODE: "require"
+      JWT_SECRET: "${JWT_SECRET:-}"
+    networks:
+      - backend-net
+
+networks:
+  frontend-net:
+    driver: bridge
+  backend-net:
+    driver: bridge

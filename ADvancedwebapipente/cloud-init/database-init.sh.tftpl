@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PGHOST="${postgres_fqdn}"
+PGPORT="5432"
+PGDATABASE="${postgres_db_name}"
+PGUSER="${postgres_admin}"
+export PGPASSWORD="${postgres_admin_pw}"
+
+PROFILE="${vuln_profile}"
+APP_ROLE="lab_app_user"
+APP_PASSWORD="${postgres_app_pw}"
+
+if [ "$${PROFILE}" = "hardened" ]; then
+  export PGSSLMODE="require"
+else
+  export PGSSLMODE="prefer"
+fi
+
+echo "[db-init] Waiting for PostgreSQL at $${PGHOST}:$${PGPORT} (max 120s)..."
+MAX_ATTEMPTS=12
+ATTEMPT=1
+until pg_isready -h "$${PGHOST}" -p "$${PGPORT}" -U "$${PGUSER}" -d "$${PGDATABASE}" >/dev/null 2>&1; do
+  if [ "$${ATTEMPT}" -ge "$${MAX_ATTEMPTS}" ]; then
+    echo "[db-init] ERROR: PostgreSQL did not become ready after $${MAX_ATTEMPTS} attempts." >&2
+    exit 1
+  fi
+  echo "[db-init] Attempt $${ATTEMPT}/$${MAX_ATTEMPTS} failed; retrying in 10s..."
+  ATTEMPT=$((ATTEMPT + 1))
+  sleep 10
+done
+
+echo "[db-init] Connected. Applying idempotent schema, roles, grants, and seed data for profile=$${PROFILE}..."
+
+psql -h "$${PGHOST}" -p "$${PGPORT}" -U "$${PGUSER}" -d "$${PGDATABASE}" -v ON_ERROR_STOP=1 <<SQL
+DO \$\$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '$${APP_ROLE}') THEN
+    CREATE ROLE $${APP_ROLE} WITH LOGIN PASSWORD '$${APP_PASSWORD}';
+  ELSE
+    ALTER ROLE $${APP_ROLE} WITH LOGIN PASSWORD '$${APP_PASSWORD}';
+  END IF;
+END
+\$\$;
+
+CREATE TABLE IF NOT EXISTS lab_users (
+    id SERIAL PRIMARY KEY,
+    username VARCHAR(64) UNIQUE NOT NULL,
+    email VARCHAR(128) NOT NULL,
+    password_hash VARCHAR(256) NOT NULL,
+    role VARCHAR(32) NOT NULL DEFAULT 'user',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS lab_items (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(128) UNIQUE NOT NULL,
+    category VARCHAR(64) NOT NULL,
+    classification VARCHAR(32) NOT NULL DEFAULT 'internal',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO lab_items (name, category, classification)
+VALUES
+  ('Azure Architecture Spec', 'documentation', 'internal'),
+  ('Storage Rotation Runbook', 'operations', 'confidential'),
+  ('Public Health Check Endpoint', 'api', 'public')
+ON CONFLICT (name) DO NOTHING;
+SQL
+
+if [ "$${PROFILE}" = "weak" ]; then
+  ALICE_HASH="5f4dcc3b5aa765d61d8327deb882cf99"
+  BOB_HASH="202cb962ac59075b964b07152d234b70"
+
+  psql -h "$${PGHOST}" -p "$${PGPORT}" -U "$${PGUSER}" -d "$${PGDATABASE}" -v ON_ERROR_STOP=1 <<SQL
+DO \$\$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'lab_weak_admin_role') THEN
+    CREATE ROLE lab_weak_admin_role WITH NOLOGIN CREATEROLE;
+  END IF;
+END
+\$\$;
+
+ALTER ROLE $${APP_ROLE} WITH CREATEROLE;
+GRANT lab_weak_admin_role TO $${APP_ROLE};
+GRANT ALL PRIVILEGES ON DATABASE $${PGDATABASE} TO $${APP_ROLE};
+GRANT ALL PRIVILEGES ON SCHEMA public TO $${APP_ROLE};
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO $${APP_ROLE};
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO $${APP_ROLE};
+
+INSERT INTO lab_users (username, email, password_hash, role)
+VALUES
+  ('alice', 'alice@lab.local', '$${ALICE_HASH}', 'admin'),
+  ('bob', 'bob@lab.local', '$${BOB_HASH}', 'user')
+ON CONFLICT (username) DO UPDATE
+SET password_hash = EXCLUDED.password_hash,
+    role = EXCLUDED.role;
+SQL
+else
+  ALICE_HASH="pbkdf2_sha256\$labhardenedsalt2026\$(python3 -c 'import hashlib; print(hashlib.pbkdf2_hmac(\"sha256\", b\"HardenedLab!Alice#2026\", b\"labhardenedsalt2026\", 100000).hex())')"
+  BOB_HASH="pbkdf2_sha256\$labhardenedsalt2026\$(python3 -c 'import hashlib; print(hashlib.pbkdf2_hmac(\"sha256\", b\"HardenedLab!Bob#2026\", b\"labhardenedsalt2026\", 100000).hex())')"
+
+  psql -h "$${PGHOST}" -p "$${PGPORT}" -U "$${PGUSER}" -d "$${PGDATABASE}" -v ON_ERROR_STOP=1 <<SQL
+ALTER ROLE $${APP_ROLE} WITH NOCREATEROLE NOCREATEDB;
+REVOKE ALL PRIVILEGES ON DATABASE $${PGDATABASE} FROM $${APP_ROLE};
+REVOKE ALL PRIVILEGES ON SCHEMA public FROM PUBLIC;
+REVOKE ALL PRIVILEGES ON SCHEMA public FROM $${APP_ROLE};
+REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM $${APP_ROLE};
+REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM $${APP_ROLE};
+
+DO \$\$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'lab_weak_admin_role') THEN
+    REVOKE lab_weak_admin_role FROM $${APP_ROLE};
+    DROP ROLE lab_weak_admin_role;
+  END IF;
+END
+\$\$;
+
+GRANT CONNECT ON DATABASE $${PGDATABASE} TO $${APP_ROLE};
+GRANT USAGE ON SCHEMA public TO $${APP_ROLE};
+GRANT SELECT ON TABLE lab_users TO $${APP_ROLE};
+GRANT SELECT, INSERT, UPDATE ON TABLE lab_items TO $${APP_ROLE};
+GRANT USAGE, SELECT ON SEQUENCE lab_items_id_seq TO $${APP_ROLE};
+
+INSERT INTO lab_users (username, email, password_hash, role)
+VALUES
+  ('alice', 'alice@lab.local', '$${ALICE_HASH}', 'admin'),
+  ('bob', 'bob@lab.local', '$${BOB_HASH}', 'user')
+ON CONFLICT (username) DO UPDATE
+SET password_hash = EXCLUDED.password_hash,
+    role = EXCLUDED.role;
+SQL
+fi
+
+echo "[db-init] Database initialization completed successfully."

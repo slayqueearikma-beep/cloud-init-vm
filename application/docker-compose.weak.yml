@@ -1,0 +1,93 @@
+services:
+  nginx:
+    image: nginx:1.27-alpine
+    profiles: ["frontend"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "${JUICE_SHOP_PORT:-8443}:${JUICE_SHOP_PORT:-8443}"
+      - "${DVWA_PORT:-8444}:${DVWA_PORT:-8444}"
+    environment:
+      BACKEND_PRIVATE_IP: "${BACKEND_PRIVATE_IP:-10.10.2.10}"
+      FASTAPI_PORT: "${FASTAPI_PORT:-8000}"
+      AUTH_SERVICE_PORT: "${AUTH_SERVICE_PORT:-8001}"
+      JUICE_SHOP_PORT: "${JUICE_SHOP_PORT:-8443}"
+      DVWA_PORT: "${DVWA_PORT:-8444}"
+    volumes:
+      - ./frontend/index.html:/usr/share/nginx/html/index.html:ro
+      - ./frontend/styles.css:/usr/share/nginx/html/styles.css:ro
+      - ./frontend/app.js:/usr/share/nginx/html/app.js:ro
+      - ./frontend/nginx.weak.conf:/etc/nginx/templates/default.conf.template:ro
+    networks:
+      - frontend-net
+    depends_on:
+      - juice-shop
+      - dvwa
+
+  juice-shop:
+    image: bkimminich/juice-shop:v17.1.1
+    profiles: ["frontend"]
+    restart: unless-stopped
+    environment:
+      NODE_ENV: "unsafe"
+    networks:
+      - frontend-net
+
+  dvwa:
+    image: vulnerables/web-dvwa:latest
+    profiles: ["frontend"]
+    restart: unless-stopped
+    networks:
+      - frontend-net
+
+  fastapi:
+    build:
+      context: ./backend
+    profiles: ["backend"]
+    restart: unless-stopped
+    ports:
+      - "${FASTAPI_PORT:-8000}:8000"
+    environment:
+      VULN_PROFILE: "weak"
+      FASTAPI_PORT: "${FASTAPI_PORT:-8000}"
+      AUTH_SERVICE_PORT: "${AUTH_SERVICE_PORT:-8001}"
+      AUTH_SERVICE_URL: "http://auth:8001"
+      POSTGRES_HOST: "${POSTGRES_HOST:-localhost}"
+      POSTGRES_PORT: "${POSTGRES_PORT:-5432}"
+      POSTGRES_DB: "${POSTGRES_DB:-pentestapp}"
+      POSTGRES_USER: "${POSTGRES_USER:-lab_app_user}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-WeakAppPass123!}"
+      POSTGRES_SSLMODE: "disable"
+      STORAGE_ACCOUNT_NAME: "${STORAGE_ACCOUNT_NAME:-}"
+      STORAGE_CONTAINER: "${STORAGE_CONTAINER:-lab-secrets}"
+      AZURE_CLIENT_ID: "${AZURE_CLIENT_ID:-}"
+    networks:
+      - backend-net
+    depends_on:
+      - auth
+
+  auth:
+    build:
+      context: ./auth
+    profiles: ["backend"]
+    restart: unless-stopped
+    ports:
+      - "${AUTH_SERVICE_PORT:-8001}:8001"
+    environment:
+      VULN_PROFILE: "weak"
+      AUTH_SERVICE_PORT: "${AUTH_SERVICE_PORT:-8001}"
+      POSTGRES_HOST: "${POSTGRES_HOST:-localhost}"
+      POSTGRES_PORT: "${POSTGRES_PORT:-5432}"
+      POSTGRES_DB: "${POSTGRES_DB:-pentestapp}"
+      POSTGRES_USER: "${POSTGRES_USER:-lab_app_user}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-WeakAppPass123!}"
+      POSTGRES_SSLMODE: "disable"
+      JWT_SECRET: "${JWT_SECRET:-weak-dev-jwt-secret}"
+    networks:
+      - backend-net
+
+networks:
+  frontend-net:
+    driver: bridge
+  backend-net:
+    driver: bridge

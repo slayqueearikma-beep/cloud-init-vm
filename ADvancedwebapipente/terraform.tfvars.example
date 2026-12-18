@@ -1,0 +1,49 @@
+# Copy this file to terraform.tfvars and replace placeholder values before running terraform plan/apply.
+
+location            = "eastus2"
+resource_group_name = "rg-azure-pentest-lab"
+lab_prefix          = "pentestlab"
+
+# Network layout
+vnet_address_space   = ["10.10.0.0/16"]
+frontend_subnet_cidr = "10.10.1.0/24"
+backend_subnet_cidr  = "10.10.2.0/24"
+database_subnet_cidr = "10.10.3.0/24"
+frontend_private_ip  = "10.10.1.10"
+backend_private_ip   = "10.10.2.10"
+
+# Compute (minimum 4 GiB RAM recommended; fallback: Standard_D2s_v3 or Standard_B2ms)
+frontend_vm_size = "Standard_B2s"
+backend_vm_size  = "Standard_B2s"
+admin_username   = "labadmin"
+ssh_public_key   = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIReplaceWithYourActualPublicKeyComment"
+
+# Exactly 3 distinct IPv4 /32 CIDRs for authorized testers
+tester_ips = [
+  "203.0.113.10/32",
+  "203.0.113.11/32",
+  "203.0.113.12/32",
+]
+
+# Optional bare IPv4 of deployer machine for Storage Account firewall access
+deployer_ip = null
+
+# Profile: "weak" or "hardened"
+vuln_profile     = "weak"
+enable_ssh_admin = true
+
+# Pinned application repository (must be an immutable tag or full commit SHA)
+app_repo_url = "https://github.com/example-org/azure-pentest-lab-app.git"
+app_repo_ref = "v1.0.0"
+
+# Dedicated ports (must not conflict with 22, 80, 443, 2375, 5432, 8080)
+juice_shop_port   = 8443
+dvwa_port         = 8444
+fastapi_port      = 8000
+auth_service_port = 8001
+
+# Cost control
+budget_amount         = 50
+budget_contact_emails = ["security-lab@example.com"]
+auto_shutdown_time    = "2200"
+timezone              = "UTC"
