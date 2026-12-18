@@ -22,11 +22,13 @@ write_files:
       AUTH_SERVICE_PORT=${auth_service_port}
       BACKEND_PRIVATE_IP=${backend_private_ip}
       FRONTEND_PRIVATE_IP=${frontend_private_ip}
-      POSTGRES_HOST=${postgres_fqdn}
+      POSTGRES_HOST=postgres
       POSTGRES_PORT=5432
       POSTGRES_DB=${postgres_db_name}
       POSTGRES_USER=lab_app_user
       POSTGRES_PASSWORD=${postgres_app_pw}
+      POSTGRES_ADMIN=${postgres_admin}
+      POSTGRES_ADMIN_PASSWORD=${postgres_admin_pw}
       STORAGE_ACCOUNT_NAME=${storage_account_name}
       STORAGE_CONTAINER=${storage_container}
       AZURE_CLIENT_ID=${azure_client_id}
@@ -158,10 +160,23 @@ write_files:
       chmod 0700 /opt/pentest-lab/scripts/database-init.sh
       rm -f /opt/pentest-lab-db-init.b64
 
+      if [ "$${PROFILE}" = "hardened" ]; then
+        mkdir -p /etc/pentest-lab/pg-ssl
+        openssl req -new -x509 -days 365 -nodes -text \
+          -out /etc/pentest-lab/pg-ssl/server.crt \
+          -keyout /etc/pentest-lab/pg-ssl/server.key \
+          -subj "/CN=postgres"
+        chown 70:70 /etc/pentest-lab/pg-ssl/server.crt /etc/pentest-lab/pg-ssl/server.key
+        chmod 0644 /etc/pentest-lab/pg-ssl/server.crt
+        chmod 0600 /etc/pentest-lab/pg-ssl/server.key
+      fi
+
+      COMPOSE_FILE="application/docker-compose.$${PROFILE}.yml"
+      docker compose --env-file /etc/pentest-lab/.env -f "$${COMPOSE_FILE}" --profile backend up -d postgres
+
       systemctl enable pentest-db-init.service
       systemctl start pentest-db-init.service
 
-      COMPOSE_FILE="application/docker-compose.$${PROFILE}.yml"
       docker compose --env-file /etc/pentest-lab/.env -f "$${COMPOSE_FILE}" --profile backend up -d --build --remove-orphans
 
 runcmd:

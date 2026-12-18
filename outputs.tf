@@ -54,13 +54,13 @@ output "docker_tcp_endpoint" {
 }
 
 output "postgres_fqdn" {
-  description = "Private FQDN of the Azure Database for PostgreSQL Flexible Server."
-  value       = azurerm_postgresql_flexible_server.main.fqdn
+  description = "PostgreSQL host (local container on Backend VM)."
+  value       = "postgres (container on ${azurerm_network_interface.backend.private_ip_address})"
 }
 
 output "postgres_database_name" {
   description = "Name of the application PostgreSQL database."
-  value       = azurerm_postgresql_flexible_server_database.app.name
+  value       = local.postgres_db_name
 }
 
 output "storage_account_name" {

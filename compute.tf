@@ -130,8 +130,8 @@ resource "azurerm_linux_virtual_machine" "backend" {
     frontend_private_ip  = var.frontend_private_ip
     backend_private_ip   = var.backend_private_ip
     tester_ips_csv       = join(",", local.tester_bare_ips)
-    postgres_fqdn        = azurerm_postgresql_flexible_server.main.fqdn
-    postgres_db_name     = azurerm_postgresql_flexible_server_database.app.name
+    postgres_fqdn        = "127.0.0.1"
+    postgres_db_name     = local.postgres_db_name
     postgres_admin       = local.postgres_admin
     postgres_admin_pw    = random_password.pg_admin.result
     postgres_app_pw      = local.is_weak ? "WeakAppPass123!" : random_password.pg_app_hardened.result
@@ -141,8 +141,8 @@ resource "azurerm_linux_virtual_machine" "backend" {
     jwt_secret           = local.is_weak ? "weak-dev-jwt-secret" : random_password.jwt_secret.result
     db_init_script_b64 = base64encode(templatefile("${path.module}/cloud-init/database-init.sh.tftpl", {
       vuln_profile      = var.vuln_profile
-      postgres_fqdn     = azurerm_postgresql_flexible_server.main.fqdn
-      postgres_db_name  = azurerm_postgresql_flexible_server_database.app.name
+      postgres_fqdn     = "127.0.0.1"
+      postgres_db_name  = local.postgres_db_name
       postgres_admin    = local.postgres_admin
       postgres_admin_pw = random_password.pg_admin.result
       postgres_app_pw   = local.is_weak ? "WeakAppPass123!" : random_password.pg_app_hardened.result
@@ -151,8 +151,5 @@ resource "azurerm_linux_virtual_machine" "backend" {
 
   depends_on = [
     azurerm_subnet_network_security_group_association.backend,
-    azurerm_postgresql_flexible_server.main,
-    azurerm_postgresql_flexible_server_database.app,
-    azurerm_private_dns_zone_virtual_network_link.postgres,
   ]
 }
