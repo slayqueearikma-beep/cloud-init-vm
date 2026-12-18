@@ -1,7 +1,7 @@
 variable "location" {
   description = "Azure region where all lab resources will be deployed."
   type        = string
-  default     = "spaincentral"
+  default     = "swedencentral"
 
   validation {
     condition     = length(trimspace(var.location)) > 0

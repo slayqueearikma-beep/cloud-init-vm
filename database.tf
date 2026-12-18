@@ -34,7 +34,7 @@ resource "azurerm_postgresql_flexible_server" "main" {
   public_network_access_enabled = false
   administrator_login           = local.postgres_admin
   administrator_password        = random_password.pg_admin.result
-  sku_name                      = "B_Standard_B1ms"
+  sku_name                      = "B_Standard_B2s"
   storage_mb                    = 32768
   backup_retention_days         = 7
   tags                          = local.common_tags
